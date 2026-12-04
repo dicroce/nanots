@@ -740,21 +740,36 @@ nts_memory_map::nts_memory_map(int fd,
       throw std::runtime_error(
           "An invalid fd was passed and this is not an anonymous mapping.");
   } else {
+    // A constructor that throws gets no destructor call, so each failure from
+    // here closes what it has opened. A handle left open keeps the file from
+    // being deleted.
+    HANDLE duplicate = INVALID_HANDLE_VALUE;
     if (!DuplicateHandle(GetCurrentProcess(), _fileHandle, GetCurrentProcess(),
-                         &_fileHandle, 0, FALSE, DUPLICATE_SAME_ACCESS))
+                         &duplicate, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+      // _fileHandle still belongs to the caller's fd: not ours to close.
+      _fileHandle = INVALID_HANDLE_VALUE;
       throw std::runtime_error(
           "Unable to duplicate the provided fd file handle.");
+    }
+    _fileHandle = duplicate;
 
-    _mapHandle = CreateFileMapping(_fileHandle, NULL, protFlags, 0, 0, NULL);
-    if (_mapHandle == 0)
+    // Returns NULL on failure, where _clear() expects INVALID_HANDLE_VALUE.
+    HANDLE mapping =
+        CreateFileMapping(_fileHandle, NULL, protFlags, 0, 0, NULL);
+    if (mapping == NULL) {
+      _clear();
       throw std::runtime_error("Unable to create file mapping");
+    }
+    _mapHandle = mapping;
 
     uint64_t ofs = (uint64_t)offset;
 
+    // Fails when the file is shorter than offset + len.
     _mem = MapViewOfFile(_mapHandle, accessFlags, (DWORD)(ofs >> 32),
                          (DWORD)(ofs & 0x00000000FFFFFFFF), len);
     if (_mem == NULL) {
       DWORD lastError = GetLastError();
+      _clear();
       throw std::runtime_error(
           format_s("Unable to complete file mapping: %lu", lastError));
     }

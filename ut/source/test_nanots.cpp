@@ -8,6 +8,9 @@
 #include <vector>
 #include <inttypes.h>
 #include "nanots.h"
+#include <cstdio>
+#include <functional>
+#include <fstream>
 
 // nanots.cpp, tests only: the next N segment or block-row transactions in write() fail before COMMIT.
 extern std::atomic<int> nanots_testing_failed_catalog_commits;
@@ -3721,4 +3724,30 @@ void test_nanots::test_nanots_sync_file() {
   // Any other failure is reported, as a positive errno.
   RTF_ASSERT(sync_file("nanots_test_4mb.nts/not_a_dir") == ENOTDIR);
 #endif
+}
+
+// A file shorter than the header block: every way of opening it fails, and none
+// leaves it held, which on Windows would keep it from being deleted.
+void test_nanots::test_nanots_short_file_fails_to_open_and_can_be_deleted() {
+  const char* name = "nanots_test_short.nts";
+
+  auto fails_then_deletes = [&](const std::function<void()>& open) {
+    {
+      std::ofstream out(name, std::ios::binary | std::ios::trunc);
+      std::vector<char> zeros(4096, 0);
+      out.write(zeros.data(), zeros.size());
+    }
+    bool threw = false;
+    try {
+      open();
+    } catch (const std::exception&) {
+      threw = true;
+    }
+    RTF_ASSERT(threw);
+    RTF_ASSERT(std::remove(name) == 0);
+  };
+
+  fails_then_deletes([&]() { nanots_reader reader(name); });
+  fails_then_deletes([&]() { nanots_iterator it(name, "video"); });
+  fails_then_deletes([&]() { nanots_writer writer(name, false); });
 }

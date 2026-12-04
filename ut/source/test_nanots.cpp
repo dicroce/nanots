@@ -3779,4 +3779,10 @@ void test_nanots::test_nanots_short_file_fails_to_open_and_can_be_deleted() {
 
     RTF_ASSERT(std::remove(name) == 0);
   }
+
+  // Opening can leave a catalog beside the file.
+  for (const char* catalog :
+       {"nanots_test_short.db", "nanots_test_short.db-wal",
+        "nanots_test_short.db-shm"})
+    std::remove(catalog);
 }

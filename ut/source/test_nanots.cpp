@@ -11,6 +11,7 @@
 
 // nanots.cpp, tests only: the next N segment or block-row transactions in write() fail before COMMIT.
 extern std::atomic<int> nanots_testing_failed_catalog_commits;
+extern void (*nanots_testing_block_row_committed)();
 
 #ifdef __linux__
 #include <signal.h>
@@ -3721,4 +3722,50 @@ void test_nanots::test_nanots_sync_file() {
   // Any other failure is reported, as a positive errno.
   RTF_ASSERT(sync_file("nanots_test_4mb.nts/not_a_dir") == ENOTDIR);
 #endif
+}
+
+// What a reader sees from inside a block rollover.
+static int64_t _rollover_newest_written = 0;
+static int _rollover_checks = 0;
+static int _rollover_failures = 0;
+
+static void _check_newest_during_rollover() {
+  if (_rollover_newest_written == 0)
+    return;  // the first block: nothing is stored yet
+  ++_rollover_checks;
+  nanots_iterator it("nanots_test_rollover.nts", "video");
+  if (!it.seek_end() || it->timestamp != _rollover_newest_written)
+    ++_rollover_failures;
+  // Nothing is stored at or after a time past the newest frame.
+  if (it.find(_rollover_newest_written + 1))
+    ++_rollover_failures;
+}
+
+void test_nanots::test_nanots_newest_frame_while_a_block_rolls_over() {
+  for (const char* name : {"nanots_test_rollover.nts", "nanots_test_rollover.db",
+                           "nanots_test_rollover.db-shm", "nanots_test_rollover.db-wal"})
+    if (rtf_file_exists(name))
+      rtf_remove_file(name);
+
+  // Four small blocks and auto reclaim, so later rollovers reuse blocks that
+  // still hold old frames.
+  nanots_writer::allocate("nanots_test_rollover.nts", 64 * 1024, 4);
+
+  _rollover_newest_written = 0;
+  _rollover_checks = 0;
+  _rollover_failures = 0;
+  {
+    nanots_writer db("nanots_test_rollover.nts", true);
+    auto wc = db.create_write_context("video", "{}");
+    std::vector<uint8_t> frame(10 * 1024, 7);
+    nanots_testing_block_row_committed = _check_newest_during_rollover;
+    for (int i = 1; i <= 80; ++i) {
+      db.write(wc, frame.data(), frame.size(), 1, i * 100);
+      _rollover_newest_written = i * 100;
+    }
+    nanots_testing_block_row_committed = nullptr;
+  }
+
+  RTF_ASSERT(_rollover_checks > 8);
+  RTF_ASSERT(_rollover_failures == 0);
 }

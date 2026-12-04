@@ -21,6 +21,9 @@ static constexpr int NANOTS_CATALOG_VERSION = 3;
 // end, after its rows are written and before COMMIT, so the transaction rolls
 // back as a failed COMMIT would. Not part of the API; nothing else sets it.
 std::atomic<int> nanots_testing_failed_catalog_commits{0};
+// Tests only: called once a new block's catalog row has committed, before its
+// first frame is written.
+void (*nanots_testing_block_row_committed)() = nullptr;
 
 static void _testing_maybe_fail_catalog_commit() {
   int left = nanots_testing_failed_catalog_commits.load();
@@ -1266,10 +1269,27 @@ void nanots_writer::write(write_context& wctx,
     // the next writer to open the file freed the block as an orphan.
     std::optional<segment_block> created;
     try {
-      _catalog_tx([&](const nts_sqlite_conn& conn) {
-        uint8_t uuid[16];
-        generate_entropy_id(uuid);
+      // The data file is opened once per write context and kept open across
+      // block transitions; only the mapping moves. Reopening it per block cost
+      // several milliseconds on Windows.
+      if (!wctx.file)
+        wctx.file = nts_file::open(_file_name, "r+");
 
+      wctx.mm = nts_memory_map(
+          filenum(wctx.file),
+          FILE_HEADER_BLOCK_SIZE + (phys.idx * _block_size),
+          _block_size,
+          nts_memory_map::NMM_PROT_READ | nts_memory_map::NMM_PROT_WRITE,
+          nts_memory_map::NMM_TYPE_FILE | nts_memory_map::NMM_SHARED);
+
+      // Emptied before the row commits: a reused block still holds its old
+      // index, which a reader must never find under the new row.
+      _recycle_block(wctx, timestamp);
+
+      uint8_t uuid[16];
+      generate_entropy_id(uuid);
+
+      _catalog_tx([&](const nts_sqlite_conn& conn) {
         created = _db_create_segment_block(
             conn, *wctx.current_segment, phys.id, phys.idx, timestamp,
             secondary_key, uuid);
@@ -1299,20 +1319,8 @@ void nanots_writer::write(write_context& wctx,
     wctx.current_block = std::move(created);
     wctx.current_segment->sequence++;
 
-    // The data file is opened once per write context and kept open across
-    // block transitions; only the mapping moves. Reopening it per block cost
-    // several milliseconds on Windows.
-    if (!wctx.file)
-      wctx.file = nts_file::open(_file_name, "r+");
-
-    wctx.mm = nts_memory_map(
-        filenum(wctx.file),
-        FILE_HEADER_BLOCK_SIZE + (wctx.current_block->block_idx * _block_size),
-        _block_size,
-        nts_memory_map::NMM_PROT_READ | nts_memory_map::NMM_PROT_WRITE,
-        nts_memory_map::NMM_TYPE_FILE | nts_memory_map::NMM_SHARED);
-
-    _recycle_block(wctx, timestamp);
+    if (nanots_testing_block_row_committed)
+      nanots_testing_block_row_committed();
   }
 
   uint8_t* block_p = (uint8_t*)wctx.mm.map();
@@ -2530,35 +2538,30 @@ bool nanots_iterator::seek_end() {
   // A writer may have rolled the live tail into a block created after this
   // iterator cached the stream's block list.
   _refresh_ts_index();
-  auto* block = _get_last_block();
-  if (!block) {
-    _valid = false;
-    return false;
+
+  // A writer commits a new block's catalog row before it writes the block's
+  // first frame, so the newest block can be empty. The newest frame is then in
+  // the block before it.
+  for (size_t pos = _ts_index.size(); pos > 0; --pos) {
+    const auto& br = _ts_index[pos - 1];
+    auto* block = _get_block_by_segment_and_sequence(br.segment_id, br.sequence);
+    if (!block || !_pin_block(*block) || !_load_block_data(*block))
+      break;
+
+    if (!block->end_timestamp.has_value() &&
+        !_refresh_committed_index_count(*block))
+      break;
+
+    if (block->n_valid_indexes == 0)
+      continue;
+
+    _ts_index_pos = pos - 1;
+    _select_block(*block, block->n_valid_indexes - 1);
+    return _load_current_frame();
   }
 
-  if (!_pin_block(*block)) {
-    _valid = false;
-    return false;
-  }
-
-  if (!_load_block_data(*block)) {
-    _valid = false;
-    return false;
-  }
-
-  if (!block->end_timestamp.has_value() &&
-      !_refresh_committed_index_count(*block)) {
-    _valid = false;
-    return false;
-  }
-
-  if (block->n_valid_indexes == 0) {
-    _valid = false;
-    return false;
-  }
-
-  _select_block(*block, block->n_valid_indexes - 1);
-  return _load_current_frame();
+  _valid = false;
+  return false;
 }
 
 const std::string& nanots_iterator::current_metadata() const {

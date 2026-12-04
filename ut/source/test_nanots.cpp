@@ -15,6 +15,10 @@
 // nanots.cpp, tests only: the next N segment or block-row transactions in write() fail before COMMIT.
 extern std::atomic<int> nanots_testing_failed_catalog_commits;
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #ifdef __linux__
 #include <signal.h>
 #include <sys/resource.h>
@@ -3726,28 +3730,53 @@ void test_nanots::test_nanots_sync_file() {
 #endif
 }
 
-// A file shorter than the header block: every way of opening it fails, and none
-// leaves it held, which on Windows would keep it from being deleted.
+// A file shorter than the header block: every way of opening it fails, none
+// leaves a handle behind, and the file can be deleted. On Windows the failure
+// is in the file mapping, after handles for it have been opened.
 void test_nanots::test_nanots_short_file_fails_to_open_and_can_be_deleted() {
   const char* name = "nanots_test_short.nts";
 
-  auto fails_then_deletes = [&](const std::function<void()>& open) {
-    {
-      std::ofstream out(name, std::ios::binary | std::ios::trunc);
-      std::vector<char> zeros(4096, 0);
-      out.write(zeros.data(), zeros.size());
-    }
-    bool threw = false;
-    try {
-      open();
-    } catch (const std::exception&) {
-      threw = true;
-    }
-    RTF_ASSERT(threw);
-    RTF_ASSERT(std::remove(name) == 0);
+  auto write_short_file = [&]() {
+    std::ofstream out(name, std::ios::binary | std::ios::trunc);
+    std::vector<char> zeros(4096, 0);
+    out.write(zeros.data(), zeros.size());
   };
 
-  fails_then_deletes([&]() { nanots_reader reader(name); });
-  fails_then_deletes([&]() { nanots_iterator it(name, "video"); });
-  fails_then_deletes([&]() { nanots_writer writer(name, false); });
+  auto must_fail = [&](const std::function<void()>& open) {
+    std::string error;
+    try {
+      open();
+    } catch (const std::exception& e) {
+      error = e.what();
+    }
+    RTF_ASSERT(!error.empty());
+#ifdef _WIN32
+    // Failing anywhere else would leave the mapping's cleanup untested.
+    RTF_ASSERT(error.find("file mapping") != std::string::npos);
+#endif
+  };
+
+  const std::function<void()> openers[] = {
+      [&]() { nanots_reader reader(name); },
+      [&]() { nanots_iterator it(name, "video"); },
+      [&]() { nanots_writer writer(name, false); }};
+
+  for (const auto& open : openers) {
+    write_short_file();
+    must_fail(open);  // the first failure may set up things that stay open
+
+#ifdef _WIN32
+    // Each leaking attempt would add two handles. The margin is for handles
+    // the process opens or closes on its own meanwhile.
+    const int attempts = 200;
+    DWORD before = 0, after = 0;
+    RTF_ASSERT(GetProcessHandleCount(GetCurrentProcess(), &before));
+    for (int i = 0; i < attempts; ++i)
+      must_fail(open);
+    RTF_ASSERT(GetProcessHandleCount(GetCurrentProcess(), &after));
+    RTF_ASSERT(after < before + attempts / 2);
+#endif
+
+    RTF_ASSERT(std::remove(name) == 0);
+  }
 }

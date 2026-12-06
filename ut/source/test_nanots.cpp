@@ -3771,12 +3771,18 @@ void test_nanots::test_nanots_read_overlapping_segments() {
   _fresh_file("nanots_test_read_overlap");
   {
     nanots_writer db("nanots_test_read_overlap.nts", false);
-    _write_segment(db, {1000, 1100, 1200, 1300, 1400, 1500});
-    // The clock was set back: the next segment begins inside the first's time.
+    // Six frames to a block: the first segment takes two.
+    _write_segment(db, {1000, 1100, 1200, 1300, 1400, 1500, 1600, 1700, 1800, 1900});
+    // The clock was set back: the next segment begins inside the first's first
+    // block.
     _write_segment(db, {1050, 1150, 1250, 1350, 1450, 1550});
   }
 
-  // Both segments' frames in the window and no others, a block at a time.
-  const auto got = _read_timestamps("nanots_test_read_overlap.nts", 1200, 1400);
-  RTF_ASSERT(got == (std::vector<int64_t>{1200, 1300, 1400, 1250, 1350}));
+  // Both segments' frames in the window and no others, a block at a time, in
+  // order of the blocks' first frames: the second segment's block comes between
+  // the first's two.
+  const auto got = _read_timestamps("nanots_test_read_overlap.nts", 1200, 1800);
+  RTF_ASSERT(got == (std::vector<int64_t>{1200, 1300, 1400, 1500,
+                                          1250, 1350, 1450, 1550,
+                                          1600, 1700, 1800}));
 }

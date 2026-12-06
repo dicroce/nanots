@@ -3722,3 +3722,67 @@ void test_nanots::test_nanots_sync_file() {
   RTF_ASSERT(sync_file("nanots_test_4mb.nts/not_a_dir") == ENOTDIR);
 #endif
 }
+
+// One write context's frames, of 10 KB each: a few to a 64 KB block.
+static void _write_segment(nanots_writer& db, const std::vector<int64_t>& timestamps) {
+  auto wc = db.create_write_context("video", "{}");
+  std::vector<uint8_t> frame(10 * 1024, 7);
+  for (auto ts : timestamps)
+    db.write(wc, frame.data(), frame.size(), 1, ts);
+}
+
+static std::vector<int64_t> _read_timestamps(const std::string& file_name, int64_t start, int64_t end) {
+  std::vector<int64_t> out;
+  nanots_reader reader(file_name);
+  reader.read("video", start, NANOTS_SEC_KEY_UNSET, end, INT64_MAX,
+              [&](const uint8_t*, size_t, uint32_t, int64_t timestamp, int64_t, int64_t,
+                  const std::string&) { out.push_back(timestamp); });
+  return out;
+}
+
+static void _fresh_file(const std::string& base) {
+  for (const char* ext : {".nts", ".db", ".db-shm", ".db-wal"})
+    if (rtf_file_exists((base + ext).c_str()))
+      rtf_remove_file((base + ext).c_str());
+  nanots_writer::allocate((base + ".nts").c_str(), 64 * 1024, 8);
+}
+
+void test_nanots::test_nanots_read_spans_segments_in_time_order() {
+  _fresh_file("nanots_test_read_segments");
+  std::vector<int64_t> first, second;
+  for (int i = 1; i <= 14; ++i)
+    first.push_back(i * 100);  // several blocks, numbered from 0
+  for (int i = 15; i <= 20; ++i)
+    second.push_back(i * 100);  // numbered from 0 again
+  {
+    nanots_writer db("nanots_test_read_segments.nts", false);
+    _write_segment(db, first);
+    _write_segment(db, second);
+  }
+
+  // A window that ends inside the second segment.
+  std::vector<int64_t> want;
+  for (int i = 2; i <= 16; ++i)
+    want.push_back(i * 100);
+  RTF_ASSERT(_read_timestamps("nanots_test_read_segments.nts", 200, 1600) == want);
+}
+
+void test_nanots::test_nanots_read_overlapping_segments() {
+  _fresh_file("nanots_test_read_overlap");
+  {
+    nanots_writer db("nanots_test_read_overlap.nts", false);
+    // Six frames to a block: the first segment takes two.
+    _write_segment(db, {1000, 1100, 1200, 1300, 1400, 1500, 1600, 1700, 1800, 1900});
+    // The clock was set back: the next segment begins inside the first's first
+    // block.
+    _write_segment(db, {1050, 1150, 1250, 1350, 1450, 1550});
+  }
+
+  // Both segments' frames in the window and no others, a block at a time, in
+  // order of the blocks' first frames: the second segment's block comes between
+  // the first's two.
+  const auto got = _read_timestamps("nanots_test_read_overlap.nts", 1200, 1800);
+  RTF_ASSERT(got == (std::vector<int64_t>{1200, 1300, 1400, 1500,
+                                          1250, 1350, 1450, 1550,
+                                          1600, 1700, 1800}));
+}

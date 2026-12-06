@@ -2678,14 +2678,14 @@ void nanots_reader::read(
       "     (sb.start_timestamp = ? AND sb.start_secondary_key <= ?)) "
       "AND (sb.end_timestamp IS NULL OR sb.end_timestamp > ? OR "
       "     (sb.end_timestamp = ? AND sb.end_secondary_key >= ?)) "
-      "ORDER BY sb.sequence ASC;");
+      // sequence starts at 0 in every segment, so it can't order across them.
+      "ORDER BY sb.start_timestamp, sb.start_secondary_key, s.id, "
+      "sb.sequence;");
   auto results =
       stmt.bind(1, stream_tag)
           .bind(2, end_timestamp).bind(3, end_timestamp).bind(4, end_secondary_key)
           .bind(5, start_timestamp).bind(6, start_timestamp).bind(7, start_secondary_key)
           .exec();
-
-  bool need_binary_search = true;
 
   for (auto& row : results) {
     std::string metadata = (row["metadata"])?row["metadata"].value():std::string();
@@ -2728,18 +2728,14 @@ void nanots_reader::read(
     uint8_t* index_start = block_p + BLOCK_HEADER_SIZE;
     uint8_t* index_end = index_start + (n_valid_indexes * INDEX_ENTRY_SIZE);
 
-    int64_t start_index = 0;
-
-    if (need_binary_search) {
-      // Composite lower_bound at (start_timestamp, start_secondary_key).
-      int64_t target[2] = {start_timestamp, start_secondary_key};
-      uint8_t* first_entry =
-          lower_bound_bytes(index_start, index_end, (uint8_t*)target,
-                            INDEX_ENTRY_SIZE, _compare_index_entry_composite);
-
-      start_index = (first_entry - index_start) / INDEX_ENTRY_SIZE;
-      need_binary_search = false;
-    }
+    // Composite lower_bound at (start_timestamp, start_secondary_key), in
+    // every block: where segments overlap in time, a later block can also
+    // begin before the window.
+    int64_t target[2] = {start_timestamp, start_secondary_key};
+    uint8_t* first_entry =
+        lower_bound_bytes(index_start, index_end, (uint8_t*)target,
+                          INDEX_ENTRY_SIZE, _compare_index_entry_composite);
+    int64_t start_index = (first_entry - index_start) / INDEX_ENTRY_SIZE;
 
     // Iterate through frames in this block
     for (size_t i = start_index; i < n_valid_indexes; i++) {
@@ -2748,10 +2744,11 @@ void nanots_reader::read(
       int64_t sk_index  = *(int64_t*)(index_p + INDEX_ENTRY_SECKEY_OFFSET);
       uint64_t offset   = *(uint64_t*)(index_p + INDEX_ENTRY_OFFSET_OFFSET);
 
-      // Check if we've passed the end composite.
+      // Past the end composite: done with this block. A later one can still
+      // hold frames of the window, where segments overlap in time.
       if (timestamp > end_timestamp ||
           (timestamp == end_timestamp && sk_index > end_secondary_key))
-        return;  // All done!
+        break;
 
       // Bounds-check the offset before touching the frame header: a block
       // recycled under a racing reader can carry arbitrary index bytes, and

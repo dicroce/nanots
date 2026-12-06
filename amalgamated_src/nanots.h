@@ -916,6 +916,11 @@ class NANOTS_API nanots_reader {
     //   (data, size, flags, timestamp, secondary_key, block_sequence, metadata)
     // `secondary_key` is NANOTS_SEC_KEY_UNSET for frames whose writer didn't
     // supply one.
+    //
+    // Frames are delivered a block at a time, blocks in order of their first
+    // frame. Timestamps only have to increase within one write context, so
+    // where two segments of a stream overlap in time (a clock set back between
+    // them) the delivered timestamps step back at the later block.
     void read(
         const std::string& stream_tag,
         int64_t start_timestamp,

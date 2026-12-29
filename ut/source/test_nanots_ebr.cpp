@@ -247,6 +247,23 @@ void test_nanots_ebr::test_iterator_op_advances_epoch() {
   RTF_ASSERT(e_after_op >= e_after_bumps);
 }
 
+// How many frames a stress test needs written and read to have tested anything.
+static constexpr uint64_t STRESS_MIN_FRAMES = 100;
+
+// Lets a stress test's threads run for at least min_run, and then until both
+// have made progress: how much gets done in a fixed time depends on the machine
+// and its load. Gives up after a minute, for the caller's assertions to report.
+static void _run_stress(std::chrono::seconds min_run,
+                        const std::atomic<uint64_t>& frames_written,
+                        const std::atomic<uint64_t>& frames_read) {
+  const auto start = std::chrono::steady_clock::now();
+  std::this_thread::sleep_for(min_run);
+  while ((frames_written.load() <= STRESS_MIN_FRAMES ||
+          frames_read.load() <= STRESS_MIN_FRAMES) &&
+         std::chrono::steady_clock::now() - start < std::chrono::seconds(60))
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+}
+
 // ---------------------------------------------------------------------------
 // Stress test: concurrent writer + readers with auto_reclaim.
 // ---------------------------------------------------------------------------
@@ -322,18 +339,16 @@ void test_nanots_ebr::test_stress_concurrent_writer_readers() {
     });
   }
 
-  std::this_thread::sleep_for(std::chrono::seconds(RUN_SECONDS));
+  _run_stress(std::chrono::seconds(RUN_SECONDS), frames_written, frames_read);
   stop.store(true, std::memory_order_relaxed);
 
   writer_thread.join();
   for (auto& t : reader_threads) t.join();
 
-  // Must have made meaningful progress. Throughput is naturally throttled
-  // by EBR under reader pressure (writer waits for reader slots to advance
-  // before recycling), so these thresholds are conservative — the real
-  // assertion is integrity below.
-  RTF_ASSERT(frames_written.load() > 100);
-  RTF_ASSERT(frames_read.load() > 100);
+  // Must have made meaningful progress, or the integrity assertion below, the
+  // real one, would hold for want of anything to check.
+  RTF_ASSERT(frames_written.load() > STRESS_MIN_FRAMES);
+  RTF_ASSERT(frames_read.load() > STRESS_MIN_FRAMES);
 
   // Load-bearing assertion: every frame's payload-vs-timestamp invariant
   // held across every observed read. If EBR were broken (writer overwriting
@@ -429,14 +444,14 @@ void test_nanots_ebr::test_stress_concurrent_writer_iterators() {
     });
   }
 
-  std::this_thread::sleep_for(std::chrono::seconds(RUN_SECONDS));
+  _run_stress(std::chrono::seconds(RUN_SECONDS), frames_written, frames_read);
   stop.store(true, std::memory_order_relaxed);
 
   writer_thread.join();
   for (auto& t : reader_threads) t.join();
 
-  RTF_ASSERT(frames_written.load() > 100);
-  RTF_ASSERT(frames_read.load() > 100);
+  RTF_ASSERT(frames_written.load() > STRESS_MIN_FRAMES);
+  RTF_ASSERT(frames_read.load() > STRESS_MIN_FRAMES);
   RTF_ASSERT_EQUAL(integrity_failures.load(), 0u);
 }
 

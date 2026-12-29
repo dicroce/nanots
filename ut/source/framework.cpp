@@ -267,5 +267,5 @@ int main(int argc, char* argv[]) {
       printf("system() failure.\n");
     }
 
-  return 0;
+  return something_failed ? 1 : 0;
 }

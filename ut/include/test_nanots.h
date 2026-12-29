@@ -59,6 +59,7 @@ class test_nanots : public test_fixture {
   TEST(test_nanots::test_nanots_unfinalized_block_with_max_frame_survives);
   TEST(test_nanots::test_nanots_timestamp_zero_and_null_open_block);
   TEST(test_nanots::test_nanots_writer_reports_open_blocks);
+  TEST(test_nanots::test_nanots_open_block_past_4gb_survives);
   TEST(test_nanots::test_nanots_failed_block_commit_keeps_frames);
   TEST(test_nanots::test_nanots_catalog_v2_to_v3_migration);
   TEST(test_nanots::test_nanots_write_context_close);
@@ -67,6 +68,7 @@ class test_nanots : public test_fixture {
   TEST(test_nanots::test_nanots_write_context_flush);
   TEST(test_nanots::test_nanots_sync_file);
     TEST(test_nanots::test_nanots_short_file_fails_to_open_and_can_be_deleted);
+    TEST(test_nanots::test_nanots_newest_frame_while_a_block_rolls_over);
   RTF_FIXTURE_END();
 
   virtual ~test_nanots() throw() {}
@@ -130,6 +132,7 @@ class test_nanots : public test_fixture {
   void test_nanots_unfinalized_block_with_max_frame_survives();
   void test_nanots_timestamp_zero_and_null_open_block();
   void test_nanots_writer_reports_open_blocks();
+  void test_nanots_open_block_past_4gb_survives();
   void test_nanots_failed_block_commit_keeps_frames();
   void test_nanots_catalog_v2_to_v3_migration();
   void test_nanots_write_context_close();
@@ -138,4 +141,5 @@ class test_nanots : public test_fixture {
   void test_nanots_write_context_flush();
   void test_nanots_sync_file();
   void test_nanots_short_file_fails_to_open_and_can_be_deleted();
+  void test_nanots_newest_frame_while_a_block_rolls_over();
 };

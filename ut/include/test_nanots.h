@@ -67,6 +67,7 @@ class test_nanots : public test_fixture {
   TEST(test_nanots::test_nanots_write_context_move_keeps_ownership);
   TEST(test_nanots::test_nanots_write_context_flush);
   TEST(test_nanots::test_nanots_sync_file);
+    TEST(test_nanots::test_nanots_newest_frame_while_a_block_rolls_over);
   RTF_FIXTURE_END();
 
   virtual ~test_nanots() throw() {}
@@ -138,4 +139,5 @@ class test_nanots : public test_fixture {
   void test_nanots_write_context_move_keeps_ownership();
   void test_nanots_write_context_flush();
   void test_nanots_sync_file();
+  void test_nanots_newest_frame_while_a_block_rolls_over();
 };

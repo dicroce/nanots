@@ -16,6 +16,9 @@ extern std::atomic<int> nanots_testing_failed_catalog_commits;
 #include <signal.h>
 #include <sys/resource.h>
 #endif
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 // Forward declaration from nanots.cpp
 static std::string _database_name(const std::string& file_name) {
@@ -37,7 +40,7 @@ static void _whack_files() {
 
   for (const char* name :
        {"nanots_growable_basic", "nanots_growable_doubling", "nanots_growable_cap",
-        "nanots_growable_concurrent", "nanots_growable_enospc"}) {
+        "nanots_growable_concurrent", "nanots_growable_enospc", "nanots_past_4gb"}) {
     std::string nts = std::string(name) + ".nts";
     std::string db  = std::string(name) + ".db";
     std::string shm = db + "-shm";
@@ -3447,6 +3450,51 @@ void test_nanots::test_nanots_writer_reports_open_blocks() {
   // A writer that opens a file closed cleanly reports nothing.
   nanots_writer clean(file_name, false);
   RTF_ASSERT(clean.recovered_open_blocks().empty());
+}
+
+// An open block more than 4 GiB into the file is recovered from its own place. Its byte offset doesn't fit in 32 bits.
+void test_nanots::test_nanots_open_block_past_4gb_survives() {
+#ifndef _WIN32  // Windows would write the 4 GiB out, not leave a hole.
+  const char* file_name = "nanots_past_4gb.nts";
+  const std::string db_name = _database_name(file_name);
+  const uint32_t block_size = 1024 * 1024;
+  const int64_t idx = 4096;  // 4096 * 1 MiB is exactly 2^32
+
+  // One free block at 4 GiB, and a hole before it: a few KiB on disk.
+  nanots_writer::allocate_growable(file_name, block_size);
+  RTF_ASSERT(truncate(file_name, FILE_HEADER_BLOCK_SIZE + (idx + 1) * block_size) == 0);
+  {
+    nts_sqlite_conn conn(db_name, true, true);
+    conn.exec("INSERT INTO blocks (idx, status) VALUES (" + std::to_string(idx) + ", 'free');");
+  }
+  {
+    nanots_writer db(file_name, false);
+    auto wctx = db.create_write_context("cam", "{}");
+    std::vector<uint8_t> frame(100, 0x5a);
+    for (int i = 0; i < 10; ++i)
+      db.write(wctx, frame.data(), frame.size(), 0, 1000 + i * 10);
+  }
+
+  // As a writer that died leaves it.
+  {
+    nts_sqlite_conn conn(db_name, true, true);
+    auto rows = conn.exec("SELECT block_idx FROM segment_blocks;");
+    RTF_ASSERT(rows.size() == 1 && std::stoll(rows[0]["block_idx"].value()) == idx);
+    conn.exec("UPDATE segment_blocks SET end_timestamp = NULL, end_secondary_key = NULL;");
+  }
+  {
+    nanots_writer reopened(file_name, false);
+    const auto& report = reopened.recovered_open_blocks();
+    RTF_ASSERT(report.size() == 1);
+    RTF_ASSERT(!report[0].freed && report[0].reason == "closed");
+    RTF_ASSERT(report[0].frames_kept == 10 && report[0].end_timestamp == 1090);
+  }
+
+  nanots_iterator it(file_name, "cam");
+  int n = 0;
+  while (it.valid()) { ++n; ++it; }
+  RTF_ASSERT(n == 10);
+#endif
 }
 
 // A v2 catalog cannot distinguish an open block from a finalized block ending

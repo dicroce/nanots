@@ -1344,7 +1344,7 @@ static void _validate_blocks(const std::string& file_name,
 
       int sb_id = std::stoi(row["id"].value());
       int block_id = std::stoi(row["block_id"].value());
-      int block_idx = std::stoi(row["block_idx"].value());
+      int64_t block_idx = std::stoll(row["block_idx"].value());
       std::string uuid_hex = row["uuid"].value();
 
       uint8_t uuid[16];
